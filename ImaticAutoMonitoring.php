@@ -10,7 +10,7 @@ class ImaticAutoMonitoringPlugin extends MantisPlugin
     {
         $this->name = 'Imatic automonitoring';
         $this->description = 'Auto monitoring when someone is @mentioned or assigned or changed status; warns when a mentioned user cannot see the issue';
-        $this->version = '0.3.0';
+        $this->version = '0.4.0';
         $this->requires = [
             'MantisCore' => '2.0.0',
         ];
@@ -23,7 +23,13 @@ class ImaticAutoMonitoringPlugin extends MantisPlugin
     public function config(): array
     {
         return [
+            # Covers notes and the texts of the issue itself (summary, description,
+            # steps to reproduce, additional information), on report and on update.
             'automonitoring_when_mentioned' => true,
+            # The core mails mentioned users for a new issue and a new note but not
+            # for an update of the issue texts. With this on, a user whose mention
+            # was added by an update gets the same "you were mentioned" mail.
+            'mention_notification_when_updated' => true,
             # Show a warning under the note textarea while typing when an
             # @mentioned user cannot see the issue (or the private note).
             'mention_access_warning' => true,
@@ -130,6 +136,49 @@ class ImaticAutoMonitoringPlugin extends MantisPlugin
 
         $this->imatic_automonitoring_when_assign($p_existing_bug, $p_updated_bug);
         $this->imatic_automonitoring_when_change_status($p_updated_bug);
+        $this->imatic_automonitoring_when_mentioned_on_update($p_existing_bug, $p_updated_bug);
+    }
+
+    /**
+     * Users whose mention was added to the issue texts by this update start
+     * monitoring the issue and are told about the mention.
+     *
+     * Only mentions that were not in the texts before count, otherwise every
+     * later edit of the description would mail the same people again.
+     */
+    private function imatic_automonitoring_when_mentioned_on_update($p_existing_bug, BugData $p_updated_bug)
+    {
+        if (!plugin_config_get('automonitoring_when_mentioned')) {
+            return;
+        }
+
+        # Without the previous texts there is no telling which mentions are new.
+        if (!$p_existing_bug instanceof BugData) {
+            return;
+        }
+
+        $t_new_user_ids = array_diff(
+            imatic_bug_mentioned_user_ids($p_updated_bug),
+            imatic_bug_mentioned_user_ids($p_existing_bug)
+        );
+
+        if (empty($t_new_user_ids)) {
+            return;
+        }
+
+        $t_bug_id = $p_updated_bug->id;
+        $t_user_ids = access_has_bug_level_filter(config_get('view_bug_threshold'), $t_bug_id, $t_new_user_ids);
+
+        imatic_add_monitoring_users($t_user_ids, $t_bug_id);
+
+        if (plugin_config_get('mention_notification_when_updated')) {
+            mention_process_user_mentions(
+                $t_bug_id,
+                $t_user_ids,
+                imatic_bug_mention_text($p_updated_bug),
+                array_diff($t_new_user_ids, $t_user_ids)
+            );
+        }
     }
 
     /**
@@ -252,10 +301,26 @@ class ImaticAutoMonitoringPlugin extends MantisPlugin
 
     public function event_bug_add_hook($p_event, BugData $p_bug, $p_bug_id)
     {
-        if (!plugin_config_get('automonitoring_when_created')) {
-            return;
+        $t_user_ids = [];
+
+        if (plugin_config_get('automonitoring_when_created')) {
+            $t_user_ids[] = (int)$p_bug->reporter_id;
         }
 
-        imatic_add_monitoring_users([$p_bug->reporter_id], $p_bug_id);
+        # The core has already mailed the mentioned users at this point, here
+        # they are only put on the monitor list, as with a mention in a note.
+        if (plugin_config_get('automonitoring_when_mentioned')) {
+            $t_mentioned_user_ids = access_has_bug_level_filter(
+                config_get('view_bug_threshold'),
+                $p_bug_id,
+                imatic_bug_mentioned_user_ids($p_bug)
+            );
+
+            foreach ($t_mentioned_user_ids as $t_mentioned_user_id) {
+                $t_user_ids[] = (int)$t_mentioned_user_id;
+            }
+        }
+
+        imatic_add_monitoring_users($t_user_ids, $p_bug_id);
     }
 }

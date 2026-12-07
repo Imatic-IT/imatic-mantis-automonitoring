@@ -199,6 +199,57 @@ function imatic_mention_strip_code($p_text)
 }
 
 /**
+ * Ids of the users mentioned in the texts of the issue itself: summary,
+ * description, steps to reproduce and additional information.
+ *
+ * @param BugData $p_bug
+ * @return int[]
+ */
+function imatic_bug_mentioned_user_ids(BugData $p_bug)
+{
+    $t_user_ids = array();
+
+    $t_texts = array(
+        $p_bug->summary,
+        $p_bug->description,
+        $p_bug->steps_to_reproduce,
+        $p_bug->additional_information,
+    );
+
+    foreach ($t_texts as $t_text) {
+        foreach (imatic_mention_get_users((string)$t_text) as $t_user_id) {
+            $t_user_ids[] = (int)$t_user_id;
+        }
+    }
+
+    return array_values(array_unique($t_user_ids));
+}
+
+/**
+ * The issue texts as the body of the mention mail, laid out the way
+ * BugData::process_mentions() does it for a new issue.
+ *
+ * @param BugData $p_bug
+ * @return string
+ */
+function imatic_bug_mention_text(BugData $p_bug)
+{
+    $t_text = $p_bug->description . "\n\n";
+
+    if (!is_blank($p_bug->steps_to_reproduce)) {
+        $t_text .= lang_get('email_steps_to_reproduce') . "\n\n";
+        $t_text .= $p_bug->steps_to_reproduce . "\n\n";
+    }
+
+    if (!is_blank($p_bug->additional_information)) {
+        $t_text .= lang_get('email_additional_information') . "\n\n";
+        $t_text .= $p_bug->additional_information . "\n\n";
+    }
+
+    return $t_text;
+}
+
+/**
  * Given a string find the @ mentioned users.  The return list is a valid
  * list of valid mentioned users.  The list will be empty if the mentions
  * feature is disabled.
