@@ -30,8 +30,14 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 
 $t_data = json_decode(file_get_contents('php://input'), true);
 $t_bug_id = isset($t_data['bug_id']) ? (int)$t_data['bug_id'] : 0;
-$t_text = isset($t_data['text']) ? (string)$t_data['text'] : '';
+$t_text = isset($t_data['text']) && is_string($t_data['text']) ? $t_data['text'] : '';
 $t_private = !empty($t_data['private']);
+
+# A note cannot be longer than this, and every @candidate costs a user lookup.
+$t_max_length = (int)config_get('max_textarea_length');
+if ($t_max_length > 0) {
+    $t_text = function_exists('mb_substr') ? mb_substr($t_text, 0, $t_max_length) : substr($t_text, 0, $t_max_length);
+}
 
 if ($t_bug_id <= 0 || !bug_exists($t_bug_id)) {
     http_response_code(400);
@@ -39,7 +45,15 @@ if ($t_bug_id <= 0 || !bug_exists($t_bug_id)) {
     exit;
 }
 
-# Only somebody who can see the issue may ask who else can.
+# The warning belongs to the note form, so it answers only those who may use
+# that form: somebody who can see the issue and add a note to it. A read-only
+# account has no business asking who else can see the issue.
 access_ensure_bug_level(config_get('view_bug_threshold'), $t_bug_id);
+access_ensure_bug_level(config_get('add_bugnote_threshold'), $t_bug_id);
+
+# Who can read private notes is told only to those who can read them too.
+if ($t_private && !access_has_bug_level(config_get('private_bugnote_threshold'), $t_bug_id)) {
+    $t_private = false;
+}
 
 echo json_encode(imatic_mention_check_access($t_bug_id, $t_text, $t_private));

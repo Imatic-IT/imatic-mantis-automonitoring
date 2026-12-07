@@ -29,7 +29,9 @@
             return;
         }
 
-        var privateCheckbox = document.getElementById('bugnote_add_view_status');
+        // the id on the view and change status pages, then the one on the update page
+        var privateCheckbox = document.getElementById('bugnote_add_view_status')
+            || document.getElementById('private');
         var timer = null;
         var lastRequest = 0;
 
@@ -67,6 +69,8 @@
             var text = textarea.value || '';
 
             if (text.indexOf('@') === -1) {
+                // also drops the answer of a request that is still on its way
+                lastRequest++;
                 render({}, false);
                 return;
             }
@@ -93,6 +97,21 @@
         function schedule() {
             window.clearTimeout(timer);
             timer = window.setTimeout(check, DEBOUNCE_MS);
+        }
+
+        // The note forms have tables of different widths (2 columns, 6 on the
+        // update page); span the widest row.
+        var table = row.closest ? row.closest('table') : null;
+        if (table && row.cells.length) {
+            var columns = 0;
+            Array.prototype.forEach.call(table.rows, function (tableRow) {
+                var width = 0;
+                Array.prototype.forEach.call(tableRow.cells, function (cell) { width += cell.colSpan; });
+                columns = Math.max(columns, width);
+            });
+            if (columns > 0) {
+                row.cells[0].colSpan = columns;
+            }
         }
 
         textarea.addEventListener('input', schedule);

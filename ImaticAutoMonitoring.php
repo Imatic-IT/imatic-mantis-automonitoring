@@ -10,7 +10,7 @@ class ImaticAutoMonitoringPlugin extends MantisPlugin
     {
         $this->name = 'Imatic automonitoring';
         $this->description = 'Auto monitoring when someone is @mentioned or assigned or changed status; warns when a mentioned user cannot see the issue';
-        $this->version = '0.4.0';
+        $this->version = '0.4.1';
         $this->requires = [
             'MantisCore' => '2.0.0',
         ];
