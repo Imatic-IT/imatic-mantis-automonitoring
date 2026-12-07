@@ -122,6 +122,121 @@ function imatic_mention_filter_users_with_access(array $p_user_ids, $p_bugnote_i
 }
 
 /**
+ * Whether a mentioned user who cannot see the issue would see it as a monitor.
+ *
+ * That is the case of a user with a limited view ($g_limit_view_unless_threshold:
+ * only the issues he reported, handles or monitors): his role is good enough for
+ * the issue (and for the private note), the one thing missing is the monitoring.
+ * A mention then puts him on the monitor list, which is what opens the issue.
+ *
+ * The acting user must be allowed to add other people as monitors, so a mention
+ * never gives more than the "add monitor" form of the issue page would.
+ *
+ * Call it only for users for whom access_has_bug_level() failed.
+ *
+ * @param int  $p_bug_id
+ * @param int  $p_user_id      The mentioned user.
+ * @param bool $p_private_note Whether the mention is in a private note.
+ * @return bool
+ */
+function imatic_mention_monitoring_gives_access($p_bug_id, $p_user_id, $p_private_note = false)
+{
+    if (!plugin_config_get('mention_monitors_limited_users')
+        || !plugin_config_get('automonitoring_when_mentioned')) {
+        return false;
+    }
+
+    $p_user_id = (int)$p_user_id;
+
+    if (!user_exists($p_user_id) || !user_is_enabled($p_user_id) || user_is_anonymous($p_user_id)
+        || imatic_is_excluded_from_monitoring($p_user_id)) {
+        return false;
+    }
+
+    $t_project_id = bug_get_field($p_bug_id, 'project_id');
+
+    # Without the limited view the user is kept out by something monitoring does not change.
+    if (!access_has_limited_view($t_project_id, $p_user_id)) {
+        return false;
+    }
+
+    $t_level = access_get_project_level($t_project_id, $p_user_id);
+
+    $t_thresholds = array(
+        config_get('view_bug_threshold', null, $p_user_id, $t_project_id),
+        # MonitorAddCommand refuses a monitor below this level
+        config_get('monitor_bug_threshold', null, null, $t_project_id),
+    );
+
+    if (bug_get_field($p_bug_id, 'view_state') == VS_PRIVATE && !bug_is_user_reporter($p_bug_id, $p_user_id)) {
+        $t_thresholds[] = config_get('private_bug_threshold', null, $p_user_id, $t_project_id);
+    }
+
+    if ($p_private_note) {
+        $t_thresholds[] = config_get('private_bugnote_threshold', null, $p_user_id, $t_project_id);
+    }
+
+    foreach ($t_thresholds as $t_threshold) {
+        if (!access_compare_level($t_level, $t_threshold)) {
+            return false;
+        }
+    }
+
+    # ... and the author may add other people as monitors
+    return access_has_bug_level(
+        config_get('monitor_add_others_bug_threshold', null, null, $t_project_id),
+        $p_bug_id
+    );
+}
+
+/**
+ * Of the given users, those who cannot see the issue now but will as monitors.
+ *
+ * @param int   $p_bug_id
+ * @param array $p_user_ids     Users without access to the issue (or the private note).
+ * @param bool  $p_private_note
+ * @return int[]
+ */
+function imatic_mention_filter_users_gaining_access($p_bug_id, array $p_user_ids, $p_private_note = false)
+{
+    $t_user_ids = array();
+
+    foreach (array_unique(array_map('intval', $p_user_ids)) as $t_user_id) {
+        if (imatic_mention_monitoring_gives_access($p_bug_id, $t_user_id, $p_private_note)) {
+            $t_user_ids[] = $t_user_id;
+        }
+    }
+
+    return $t_user_ids;
+}
+
+/**
+ * Put the users with a limited view on the monitor list and return those who
+ * really got there (and so can see the issue from now on).
+ *
+ * @param int   $p_bug_id
+ * @param array $p_user_ids As returned by imatic_mention_filter_users_gaining_access().
+ * @return int[]
+ */
+function imatic_mention_monitor_limited_users($p_bug_id, array $p_user_ids)
+{
+    if (empty($p_user_ids)) {
+        return array();
+    }
+
+    imatic_add_monitoring_users($p_user_ids, $p_bug_id);
+
+    $t_added = array();
+    foreach ($p_user_ids as $t_user_id) {
+        if (user_is_monitoring_bug($t_user_id, $p_bug_id)) {
+            $t_added[] = (int)$t_user_id;
+        }
+    }
+
+    return $t_added;
+}
+
+/**
  * Check the @mentions in a note that is still being written.
  *
  * The note does not exist yet, so the private-note rule of
@@ -131,11 +246,17 @@ function imatic_mention_filter_users_with_access(array $p_user_ids, $p_bugnote_i
  * @param int    $p_bug_id
  * @param string $p_text    Note text as typed so far.
  * @param bool   $p_private Whether the note will be private.
- * @return array ['no_access' => [username, ...], 'unknown' => [candidate, ...]]
+ * @param string $p_pending The mention the caret is in, without the tag ("zac" while
+ *                          "@zac" is being typed), or '' when the caret is in none.
+ *                          It is left out until it is finished: a separator after it,
+ *                          a pick from the completion or the caret somewhere else.
+ * @return array ['no_access' => [username, ...], 'will_monitor' => [username, ...],
+ *                'unknown' => [candidate, ...]]; will_monitor are the users who do
+ *                not see the issue yet but will once the mention makes them monitors
  */
-function imatic_mention_check_access($p_bug_id, $p_text, $p_private)
+function imatic_mention_check_access($p_bug_id, $p_text, $p_private, $p_pending = '')
 {
-    $t_result = array('no_access' => array(), 'unknown' => array());
+    $t_result = array('no_access' => array(), 'will_monitor' => array(), 'unknown' => array());
 
     if (!mention_enabled() || is_blank($p_text)) {
         return $t_result;
@@ -153,7 +274,21 @@ function imatic_mention_check_access($p_bug_id, $p_text, $p_private)
     $t_project_id = bug_get_field($p_bug_id, 'project_id');
     $t_view_threshold = config_get('view_bug_threshold', null, null, $t_project_id);
 
+    # A period or a dash may end the mention as well as continue the user name
+    # ("@jan." on the way to "@jan.pekar"): then it counts once it names a user.
+    $t_pending = rtrim((string)$p_pending, '.-@');
+    $t_pending_open = $t_pending !== '' && $t_pending === (string)$p_pending;
+    if ($t_pending !== '' && count(array_keys(imatic_mention_get_candidate_matches($p_text), $t_pending)) > 1) {
+        # mentioned elsewhere in the text too, and that one is finished
+        $t_pending = '';
+    }
+
     foreach ($t_candidates as $t_candidate) {
+        if ($t_pending !== '' && (string)$t_candidate === $t_pending
+            && ($t_pending_open || !isset($t_users[$t_candidate]))) {
+            continue;
+        }
+
         if (!isset($t_users[$t_candidate])) {
             # The candidate regex only knows ASCII word characters, so it cuts
             # "@všem" down to "v". Do not report such fragments as typos.
@@ -171,7 +306,13 @@ function imatic_mention_check_access($p_bug_id, $p_text, $p_private)
             $t_threshold = max($t_threshold, $t_private_threshold);
         }
 
-        if (!access_has_bug_level($t_threshold, $p_bug_id, $t_user_id)) {
+        if (access_has_bug_level($t_threshold, $p_bug_id, $t_user_id)) {
+            continue;
+        }
+
+        if (imatic_mention_monitoring_gives_access($p_bug_id, $t_user_id, $p_private)) {
+            $t_result['will_monitor'][] = $t_candidate;
+        } else {
             $t_result['no_access'][] = $t_candidate;
         }
     }
@@ -294,6 +435,18 @@ function imatic_mention_get_users( $p_text ) {
  * @private
  */
 function imatic_mention_get_candidates( $p_text ) {
+    return array_unique( imatic_mention_get_candidate_matches( $p_text ) );
+}
+
+/**
+ * Every candidate @ mention of the text in the order of appearance, the repeated
+ * ones included. See imatic_mention_get_candidates().
+ *
+ * @param string $p_text The text to process.
+ * @return array of @ mentions without the @ sign.
+ * @private
+ */
+function imatic_mention_get_candidate_matches( $p_text ) {
     if( is_blank( $p_text ) ) {
         return array();
     }
@@ -321,5 +474,5 @@ function imatic_mention_get_candidates( $p_text ) {
 
     preg_match_all( $s_pattern, $p_text, $t_mentions );
 
-    return array_unique( $t_mentions[1] );
+    return $t_mentions[1];
 }

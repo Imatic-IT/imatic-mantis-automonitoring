@@ -10,7 +10,7 @@ class ImaticAutoMonitoringPlugin extends MantisPlugin
     {
         $this->name = 'Imatic automonitoring';
         $this->description = 'Auto monitoring when someone is @mentioned or assigned or changed status; warns when a mentioned user cannot see the issue';
-        $this->version = '0.4.1';
+        $this->version = '0.5.0';
         $this->requires = [
             'MantisCore' => '2.0.0',
         ];
@@ -33,6 +33,12 @@ class ImaticAutoMonitoringPlugin extends MantisPlugin
             # Show a warning under the note textarea while typing when an
             # @mentioned user cannot see the issue (or the private note).
             'mention_access_warning' => true,
+            # A mentioned user with a limited view (limit_view_unless_threshold:
+            # only the issues he reported, handles or monitors) who does not see
+            # the issue yet becomes a monitor, which gives him access, and gets
+            # the mention mail. Only when the author may add monitors
+            # (monitor_add_others_bug_threshold). Off: such a user is skipped.
+            'mention_monitors_limited_users' => true,
             'automonitoring_when_commented' => true,
             'automonitoring_when_assigned' => true,
             'automonitoring_when_unassigned' => true,
@@ -77,6 +83,7 @@ class ImaticAutoMonitoringPlugin extends MantisPlugin
             'lang' => [
                 'no_access' => plugin_lang_get('mention_no_access'),
                 'no_access_private' => plugin_lang_get('mention_no_access_private'),
+                'will_monitor' => plugin_lang_get('mention_will_monitor'),
                 'unknown' => plugin_lang_get('mention_unknown'),
             ],
         ]), ENT_QUOTES);
@@ -105,24 +112,43 @@ class ImaticAutoMonitoringPlugin extends MantisPlugin
             $t_user_ids[] = (int)bugnote_get_field($p_bugnote_id, 'reporter_id');
         }
 
+        $t_limited_user_ids = [];
+        $t_text = '';
+
         if (plugin_config_get('automonitoring_when_mentioned')) {
             $t_text = bugnote_get_text($p_bugnote_id);
+            $t_all_mentioned_user_ids = array_map('intval', array_values(imatic_mention_get_users($t_text)));
 
             # Only users who can actually see the note. Being @mentioned must
             # not put somebody on the monitor list of an issue (or a private
             # note) they have no access to - core applies the same filter
             # before it mails the mentioned users (bugnote_process_mentions).
-            $t_mentioned_user_ids = imatic_mention_filter_users_with_access(
-                array_values(imatic_mention_get_users($t_text)),
+            $t_mentioned_user_ids = array_map('intval', imatic_mention_filter_users_with_access(
+                $t_all_mentioned_user_ids,
                 $p_bugnote_id
-            );
+            ));
 
             foreach ($t_mentioned_user_ids as $t_mentioned_user_id) {
-                $t_user_ids[] = (int)$t_mentioned_user_id;
+                $t_user_ids[] = $t_mentioned_user_id;
             }
+
+            # The exception: users with a limited view, for whom monitoring is
+            # exactly what gives the access.
+            $t_limited_user_ids = imatic_mention_filter_users_gaining_access(
+                $p_bug_id,
+                array_diff($t_all_mentioned_user_ids, $t_mentioned_user_ids),
+                bugnote_get_field($p_bugnote_id, 'view_state') == VS_PRIVATE
+            );
         }
 
         imatic_add_monitoring_users($t_user_ids, $p_bug_id);
+
+        # The core mailed the mentions before these users could see the note,
+        # so it left them out; tell them now.
+        $t_added_user_ids = imatic_mention_monitor_limited_users($p_bug_id, $t_limited_user_ids);
+        if (!empty($t_added_user_ids)) {
+            mention_process_user_mentions($p_bug_id, $t_added_user_ids, $t_text, []);
+        }
 
         return true;
     }
@@ -170,6 +196,12 @@ class ImaticAutoMonitoringPlugin extends MantisPlugin
         $t_user_ids = access_has_bug_level_filter(config_get('view_bug_threshold'), $t_bug_id, $t_new_user_ids);
 
         imatic_add_monitoring_users($t_user_ids, $t_bug_id);
+
+        # Users with a limited view see the issue once they monitor it.
+        $t_user_ids = array_merge($t_user_ids, imatic_mention_monitor_limited_users(
+            $t_bug_id,
+            imatic_mention_filter_users_gaining_access($t_bug_id, array_diff($t_new_user_ids, $t_user_ids))
+        ));
 
         if (plugin_config_get('mention_notification_when_updated')) {
             mention_process_user_mentions(
@@ -322,5 +354,22 @@ class ImaticAutoMonitoringPlugin extends MantisPlugin
         }
 
         imatic_add_monitoring_users($t_user_ids, $p_bug_id);
+
+        # Mentioned users with a limited view: monitoring gives them the access
+        # the core missed when it mailed the mentions of the new issue.
+        if (plugin_config_get('automonitoring_when_mentioned')) {
+            $t_all_mentioned_user_ids = imatic_bug_mentioned_user_ids($p_bug);
+            $t_added_user_ids = imatic_mention_monitor_limited_users(
+                $p_bug_id,
+                imatic_mention_filter_users_gaining_access(
+                    $p_bug_id,
+                    array_diff($t_all_mentioned_user_ids, array_map('intval', $t_user_ids))
+                )
+            );
+
+            if (!empty($t_added_user_ids)) {
+                mention_process_user_mentions($p_bug_id, $t_added_user_ids, imatic_bug_mention_text($p_bug), []);
+            }
+        }
     }
 }

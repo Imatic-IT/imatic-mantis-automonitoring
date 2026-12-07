@@ -3,8 +3,12 @@
  * JSON endpoint: which @mentions in the note being written point to users
  * who cannot see the issue (or the private note), and which point to no user.
  *
- * POST body (JSON): { "bug_id": int, "text": string, "private": bool }
- * Response:         { "no_access": [username, ...], "unknown": [candidate, ...] }
+ * POST body (JSON): { "bug_id": int, "text": string, "private": bool, "pending": string }
+ *                   pending: the mention the caret is in (without the tag), not checked yet
+ * Response:         { "no_access": [username, ...], "will_monitor": [username, ...],
+ *                     "unknown": [candidate, ...] }
+ *                   will_monitor: users with a limited view who will see the issue
+ *                   once the mention makes them monitors
  */
 
 require_api('authentication_api.php');
@@ -32,6 +36,7 @@ $t_data = json_decode(file_get_contents('php://input'), true);
 $t_bug_id = isset($t_data['bug_id']) ? (int)$t_data['bug_id'] : 0;
 $t_text = isset($t_data['text']) && is_string($t_data['text']) ? $t_data['text'] : '';
 $t_private = !empty($t_data['private']);
+$t_pending = isset($t_data['pending']) && is_string($t_data['pending']) ? substr($t_data['pending'], 0, 255) : '';
 
 # A note cannot be longer than this, and every @candidate costs a user lookup.
 $t_max_length = (int)config_get('max_textarea_length');
@@ -56,4 +61,4 @@ if ($t_private && !access_has_bug_level(config_get('private_bugnote_threshold'),
     $t_private = false;
 }
 
-echo json_encode(imatic_mention_check_access($t_bug_id, $t_text, $t_private));
+echo json_encode(imatic_mention_check_access($t_bug_id, $t_text, $t_private, $t_pending));
